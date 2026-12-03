@@ -1,0 +1,28 @@
+Alex Rivera
+New York, NY · alex.rivera@example.com · github.com/arivera-example
+
+SUMMARY
+Applied AI engineer with 6 years of software engineering and 3 years shipping LLM agents and RAG systems into enterprise customers. Own projects end to end: scoping with customer stakeholders, building in Python, evaluating, deploying, and running them in production.
+
+EXPERIENCE
+Senior Applied AI Engineer, Northwind Analytics (Series C, enterprise data platform), 2023 to present
+- Led deployment of an agentic claims-triage system for three insurers (about 40k documents a week): ReAct-style planner with tool calls into customer claims APIs, retrieval over a pgvector store, human approval step for payouts over a threshold.
+- Built the evaluation harness (golden sets, LLM-as-judge with calibration against human labels, regression gates in CI). Raised task accuracy from 71% to 93% and cut p95 latency from 14s to 5s through caching, model routing and prompt compression.
+- Embedded on site with customers 30% of the time; ran discovery with operations and compliance leads, wrote success criteria, and presented weekly results to VP-level sponsors. Two pilots converted to multi-year contracts.
+- Wrote the shared agent framework used by 5 customer-facing teams (Python, FastAPI, Postgres, OpenTelemetry tracing). Open sourced the eval runner (1.1k GitHub stars).
+
+Software Engineer, Brightpath Health (healthcare SaaS), 2020 to 2023
+- Backend engineer on a Python/Postgres platform serving 2M patients; built an HL7/FHIR ingestion pipeline (30M messages a month) and on-call owner for a 99.95% SLA service.
+- Shipped the company's first LLM feature (clinical note summarization) with PHI redaction, audit logging and SOC 2 controls.
+
+Software Engineer, Lattice Retail Systems, 2018 to 2020
+- Built inventory microservices in Python and Go on AWS (ECS, SQS, RDS); cut nightly batch time from 6 hours to 40 minutes.
+
+EDUCATION
+B.S. Computer Science, University of Illinois Urbana-Champaign, 2018
+
+SKILLS
+Python, TypeScript, SQL, FastAPI, Postgres/pgvector, AWS, Docker, Kubernetes, OpenTelemetry; LLM stack: tool calling, RAG, structured outputs, evals, fine-tuning (LoRA), vLLM serving, MCP
+
+PUBLIC WORK
+Open-source eval runner (1.1k stars). Conference talk: "Evaluating agents without reading every trace" (2025). Two technical blog posts on claims-triage architecture.

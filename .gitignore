@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.env
+.env.*
+*.key
+.venv/
+inputs/
+runs/
+REPORT_*.md
+reports/
+jds/*.txt
