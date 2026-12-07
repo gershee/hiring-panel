@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
@@ -16,6 +17,14 @@ from .llm import Gemini
 from .stats import fmt_rate, fmt_score, summarize, wilson
 
 THEME_TOP = 12
+_MD_ESCAPE_RE = re.compile(r"([\\`*_~|\[\]()!#])")
+
+
+def escape_md(text: str) -> str:
+    """Escape Markdown and HTML control characters and collapse newlines for safe report rendering."""
+    s = re.sub(r"[\r\n\t]+", " ", str(text)).strip()
+    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _MD_ESCAPE_RE.sub(r"\\\1", s)
 
 
 # --- loading --------------------------------------------------------------
@@ -218,7 +227,7 @@ def _theme_table(rows, top) -> list[str]:
     lines = ["| # | Theme | Judges | Share | resume | website | linkedin |", "|---|---|---|---|---|---|---|"]
     for k, r in enumerate([x for x in rows if x["id"] != "Other"][:top], 1):
         bs = r["by_source"]
-        lines.append(f"| {k} | {r['label']} | {r['n']} | {r['share']*100:.0f}% | {bs['resume']} | {bs['website']} | {bs['linkedin']} |")
+        lines.append(f"| {k} | {escape_md(r['label'])} | {r['n']} | {r['share']*100:.0f}% | {bs['resume']} | {bs['website']} | {bs['linkedin']} |")
     return lines
 
 
@@ -257,13 +266,13 @@ def write_report(label: str, recluster: bool = False) -> Path:
         L += controls_table(run["controls"])
     L += ["", f"## 3. Most common red flags ({n} judgments; each judgment counted once per theme)", ""] + _theme_table(rf, THEME_TOP)
     L += ["", "Most-repeated wording per theme:", ""]
-    L += [f"- **{r['label']}**: \"{r['example']}\"" for r in [x for x in rf if x["id"] != "Other"][:6]]
+    L += [f"- **{escape_md(r['label'])}**: \"{escape_md(r['example'])}\"" for r in [x for x in rf if x["id"] != "Other"][:6]]
     L += ["", '## 4. Consensus "what they think he is"', ""] + _theme_table(idn, 8)
-    L += ["", "Verbatim:", ""] + [f"- ({r['n']}/{n}) \"{r['example']}\"" for r in [x for x in idn if x["id"] != "Other"][:5]]
+    L += ["", "Verbatim:", ""] + [f"- ({r['n']}/{n}) \"{escape_md(r['example'])}\"" for r in [x for x in idn if x["id"] != "Other"][:5]]
     L += ["", "## 5. Top 10 fixes, ranked by number of judges who raised them", ""] + _theme_table(fx, 10)
     L += ["", "What each fix means (definition from the coding pass, plus a verbatim example):", ""]
     for i, r in enumerate([x for x in fx if x["id"] != "Other"][:10], 1):
-        L.append(f"{i}. **{r['label']}** ({r['n']}/{n}). {r['definition']} e.g. \"{r['example']}\"")
+        L.append(f"{i}. **{escape_md(r['label'])}** ({r['n']}/{n}). {escape_md(r['definition'])} e.g. \"{escape_md(r['example'])}\"")
     L += ["", "## 6. Method, reliability, caveats", "",
           f"- Valid judgments: {q['valid']} · failed after retries: {q['errors']} · advance/score disagreements (yes with score<=4, or no with score>=8): {q['advance_vs_score_inconsistent']} · "
           f"cells whose 5 trials disagreed on advance: {q['cells_with_mixed_decisions']}/{q['cells']}.",
@@ -342,7 +351,7 @@ def write_compare(base: str, other: str) -> Path:
                 continue
             rows = [r for r in rank_themes(json.loads(cpath.read_text())["kinds"][kind], len(run["valid"])) if r["id"] != "Other"][:8]
             L.append(f"`{run['label']}` ({len(run['valid'])} judgments):")
-            L += [f"{i}. {r['label']} ({r['n']}, {r['share']*100:.0f}%)" for i, r in enumerate(rows, 1)] + [""]
+            L += [f"{i}. {escape_md(r['label'])} ({r['n']}, {r['share']*100:.0f}%)" for i, r in enumerate(rows, 1)] + [""]
     L.append("Theme labels come from a separate coding pass per run, so wording differs; compare meaning, not strings.")
     path = ROOT / "reports" / f"COMPARE_{base}_vs_{other}.md"
     path.parent.mkdir(exist_ok=True)

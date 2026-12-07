@@ -4,7 +4,7 @@ A small, reproducible LLM eval harness that answers one question: **would this p
 
 It simulates three screeners (technical recruiter doing a 6-second skim, hiring manager, senior-engineer interviewer) reading one source (resume, personal website, or public LinkedIn view) plus a real job description, and emits a strict JSON verdict. Every (role x persona x source) cell is sampled repeatedly so results come with confidence intervals instead of a single anecdote.
 
-Stdlib + `requests` (+ `pymupdf`/`pypdf` for the resume PDF). No numpy.
+Stdlib + `requests` (pinned in `requirements.txt`) + optional `pymupdf`/`pypdf` for the resume PDF. No numpy.
 
 ## Design
 
@@ -35,7 +35,8 @@ Each judgment is JSON, enforced with a response schema and re-validated locally 
 ## Usage
 
 ```bash
-PY=python3        # any python 3.10+ with requests + pymupdf works
+PY=python3        # python 3.10+
+$PY -m pip install -r requirements.txt   # plus pymupdf or pypdf if extracting a resume PDF
 
 # 1. freeze the inputs (never overwrites an existing snapshot; takes the next -2, -3 suffix)
 $PY panel.py snapshot --linkedin-capture inputs/captures/linkedin_public_2026-12-03.txt \
@@ -53,7 +54,7 @@ $PY panel.py report <label> [--recluster]       # rebuild a report from stored r
 $PY -m unittest discover -s tests               # offline unit tests (stats, validation, snapshot helpers)
 ```
 
-The Gemini key is read from `GEMINI_API_KEY` (env, falling back to `~/.hermes/.env`) inside `hp/llm.py`. It is never printed, logged or written; error strings are scrubbed. Runs are resumable: re-running the same label only fills missing/invalid cells.
+The Gemini key is read from `GEMINI_API_KEY` inside `hp/llm.py`. To load it from an env file instead (for example `~/.hermes/.env`), opt in explicitly with `HP_ENV_FILE=/path/to/.env`. It is never printed, logged or written; error strings are scrubbed. Runs are resumable: re-running the same label only fills missing/invalid cells.
 
 ## Statistics
 

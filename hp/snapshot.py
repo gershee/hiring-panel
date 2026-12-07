@@ -6,20 +6,31 @@ sources change. Phone numbers are masked in snapshots (the signal 'a phone numbe
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
+import socket
 import sys
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urljoin, urlparse
 
 import requests
 
 from .config import INPUTS_DIR, JDS_DIR
+from .judge import strip_invisible
 
 UA = "Mozilla/5.0 (compatible; HiringPanelSnapshot/0.1)"
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]\d{3}[\s.\-]\d{4}(?!\d)")
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_REDIRECTS = 10
+_HIDDEN_STYLE_RE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|"
+    r"opacity\s*:\s*0(?:\.0+)?|font-size\s*:\s*0(?:[a-z%]+)?)\s*(?:!important\s*)?(?:;|$)",
+    re.I,
+)
 
 
 def sha256(text: str) -> str:
@@ -50,23 +61,33 @@ class _TextExtractor(HTMLParser):
     BLOCK = {"p", "div", "section", "article", "header", "footer", "nav", "li", "ul", "ol", "br", "h1", "h2",
              "h3", "h4", "h5", "h6", "tr", "main", "figure", "figcaption", "blockquote", "details", "summary"}
     SKIP = {"script", "style", "noscript", "svg", "template", "head"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
     def __init__(self, base_url: str):
         super().__init__(convert_charrefs=True)
         self.base = base_url
         self.out: list[str] = []
         self.skip_depth = 0
+        self._tag_stack: list[tuple[str, bool]] = []
         self.href_stack: list[str | None] = []
         self.title = ""
         self._in_title = False
         self.links: list[str] = []
 
     def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
+        a = {k.lower(): v for k, v in attrs}
+        hidden = "hidden" in a or bool(_HIDDEN_STYLE_RE.search(a.get("style") or ""))
         if tag == "title":
             self._in_title = True
-        if tag in self.SKIP and tag != "head":
-            self.skip_depth += 1
+        skip_this = (tag in self.SKIP and tag != "head") or hidden
+        if tag not in self.VOID:
+            if skip_this:
+                self.skip_depth += 1
+            self._tag_stack.append((tag, skip_this))
+        if self.skip_depth or hidden:
+            if tag == "a":
+                self.href_stack.append(None)
+            return
         if tag in self.BLOCK:
             self.out.append("\n")
         if tag == "a":
@@ -83,8 +104,19 @@ class _TextExtractor(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "title":
             self._in_title = False
-        if tag in self.SKIP and tag != "head" and self.skip_depth:
-            self.skip_depth -= 1
+        was_skipping = self.skip_depth > 0
+        if tag not in self.VOID:
+            for idx in range(len(self._tag_stack) - 1, -1, -1):
+                if self._tag_stack[idx][0] == tag:
+                    for _, added_skip in self._tag_stack[idx:]:
+                        if added_skip and self.skip_depth:
+                            self.skip_depth -= 1
+                    del self._tag_stack[idx:]
+                    break
+        if was_skipping:
+            if tag == "a" and self.href_stack:
+                self.href_stack.pop()
+            return
         if tag in self.BLOCK:
             self.out.append("\n")
         if tag == "a" and self.href_stack:
@@ -101,10 +133,11 @@ class _TextExtractor(HTMLParser):
             self.out.append(data)
 
     def text(self) -> str:
-        raw = "".join(self.out)
+        raw = strip_invisible("".join(self.out))
         lines = [re.sub(r"[ \t\u00a0]+", " ", ln).strip() for ln in raw.splitlines()]
         txt = "\n".join(ln for ln in lines if ln)
-        return (f"[page title: {self.title.strip()}]\n" if self.title.strip() else "") + txt
+        title = strip_invisible(self.title).strip()
+        return (f"[page title: {title}]\n" if title else "") + txt
 
 
 def decode_cf_emails(html: str) -> str:
@@ -124,20 +157,115 @@ def html_to_text(html: str, base_url: str) -> tuple[str, list[str]]:
     return p.text(), p.links
 
 
-def _same_site(url: str, root_host: str) -> bool:
-    host = urlparse(url).hostname or ""
-    return host == root_host or host.endswith("." + root_host)
+def _normalize_host(url: str) -> str:
+    return (urlparse(url).hostname or "").rstrip(".").lower()
+
+
+def _same_site(url: str, base_host: str) -> bool:
+    p = urlparse(url)
+    if p.scheme not in ("http", "https"):
+        return False
+    host = (p.hostname or "").rstrip(".").lower()
+    base = base_host.rstrip(".").lower()
+    if not host or not base:
+        return False
+    if host == base:
+        return True
+    try:
+        ipaddress.ip_address(base)
+        return False
+    except ValueError:
+        return host.endswith("." + base)
+
+
+def _is_public_ip(addr: str) -> bool:
+    ip = ipaddress.ip_address(addr.split("%")[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def _check_public_host(host: str) -> None:
+    if not host:
+        raise ValueError("empty host")
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise ValueError(f"could not resolve host {host!r}: {e}") from e
+    if not infos:
+        raise ValueError(f"no addresses resolved for {host!r}")
+    for info in infos:
+        addr = info[4][0]
+        if not _is_public_ip(addr):
+            raise ValueError(f"refused non-public address {addr} for host {host!r}")
+
+
+def _hdr(headers: dict, name: str, default: str = "") -> str:
+    target = name.lower()
+    for k, v in headers.items():
+        if k.lower() == target:
+            return v
+    return default
+
+
+def _safe_get(url: str, base_host: str, *, timeout: int = 20, max_bytes: int = MAX_RESPONSE_BYTES,
+              max_redirects: int = MAX_REDIRECTS) -> SimpleNamespace:
+    """Fetch an http(s) URL, validating host and public IP on every redirect hop and capping response size."""
+    current = url
+    for _ in range(max_redirects + 1):
+        if not _same_site(current, base_host):
+            raise ValueError(f"refused cross-site URL: {current}")
+        _check_public_host(_normalize_host(current))
+        r = requests.get(current, headers={"User-Agent": UA}, timeout=timeout, allow_redirects=False, stream=True)
+        try:
+            loc = _hdr(r.headers, "location")
+            if r.status_code in (301, 302, 303, 307, 308) and loc:
+                current = urljoin(current, loc)
+                continue
+            cl = _hdr(r.headers, "content-length")
+            if cl:
+                try:
+                    if int(cl) > max_bytes:
+                        raise ValueError(f"response too large ({cl} > {max_bytes} bytes)")
+                except ValueError as e:
+                    if "response too large" in str(e):
+                        raise
+            chunks = []
+            total = 0
+            for chunk in r.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"response exceeded {max_bytes} bytes")
+                chunks.append(chunk)
+            encoding = getattr(r, "encoding", None) or "utf-8"
+            text = b"".join(chunks).decode(encoding, errors="replace")
+            return SimpleNamespace(status_code=r.status_code, headers=r.headers, text=text, url=current)
+        finally:
+            r.close()
+    raise ValueError(f"too many redirects (> {max_redirects})")
 
 
 def snapshot_website(base_url: str, dist_dir: Path | None, max_linked: int = 6, linked_chars: int = 4000):
     meta: dict = {"url": base_url, "method": "live", "pages": []}
-    host = urlparse(base_url).hostname or ""
-    root_host = ".".join(host.split(".")[-2:])
+    base_host = _normalize_host(base_url)
     main_html = None
+    main_url = base_url
     try:
-        r = requests.get(base_url, headers={"User-Agent": UA}, timeout=30)
-        r.raise_for_status()
+        r = _safe_get(base_url, base_host, timeout=30)
+        if r.status_code >= 400:
+            raise RuntimeError(f"HTTP {r.status_code}")
         main_html = r.text
+        main_url = r.url
     except Exception as e:  # fall back to the local build
         meta["live_error"] = repr(e)[:200]
     if main_html is None and dist_dir and (dist_dir / "index.html").exists():
@@ -149,16 +277,16 @@ def snapshot_website(base_url: str, dist_dir: Path | None, max_linked: int = 6, 
         strip = lambda h: re.sub(r"\s*\[[^\]]*\]", "", html_to_text(h, base_url)[0]).strip()  # noqa: E731
         meta["live_text_equals_dist_text"] = strip((dist_dir / "index.html").read_text(encoding="utf-8")) == strip(main_html)
 
-    main_text, links = html_to_text(main_html, base_url)
+    main_text, links = html_to_text(main_html, main_url)
     parts = [f"=== PAGE: {base_url} (main page) ===\n{main_text}"]
     meta["pages"].append({"url": base_url, "chars": len(main_text)})
 
     # linked same-site pages (HTML only; skip anchors, assets and documents)
-    seen = {base_url.rstrip("/")}
+    seen = {base_url.rstrip("/"), main_url.rstrip("/")}
     todo = []
     for link in links:
         u = link.split("#")[0]
-        if not u or u.rstrip("/") in seen or not _same_site(u, root_host):
+        if not u or u.rstrip("/") in seen or not _same_site(u, base_host):
             continue
         if re.search(r"\.(pdf|png|jpe?g|webp|gif|mp4|css|js|ico|svg)(\?|$)", u, re.I):
             meta.setdefault("skipped_assets", []).append(u)
@@ -167,11 +295,11 @@ def snapshot_website(base_url: str, dist_dir: Path | None, max_linked: int = 6, 
         todo.append(u)
     for u in todo[:max_linked]:
         try:
-            rr = requests.get(u, headers={"User-Agent": UA}, timeout=20)
-            if rr.status_code != 200 or "html" not in rr.headers.get("content-type", ""):
+            rr = _safe_get(u, base_host, timeout=20)
+            if rr.status_code != 200 or "html" not in _hdr(rr.headers, "content-type").lower():
                 meta["pages"].append({"url": u, "error": f"status {rr.status_code}"})
                 continue
-            txt, _ = html_to_text(rr.text, u)
+            txt, _ = html_to_text(rr.text, rr.url)
             truncated = len(txt) > linked_chars
             parts.append(f"=== PAGE: {u} (linked from main page; first {linked_chars} chars) ===\n{txt[:linked_chars]}")
             meta["pages"].append({"url": u, "chars": len(txt), "truncated": truncated})

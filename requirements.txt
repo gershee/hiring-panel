@@ -1,0 +1,8 @@
+# Runtime dependencies pinned to versions installed in the local Python environment.
+# Resume PDF extraction (`panel.py snapshot --resume ...`) also needs `pymupdf` or `pypdf`
+# (not installed in the test environment, so not pinned here; pin whichever parser you install).
+requests==2.32.5
+certifi==2026.1.4
+charset-normalizer==3.4.4
+idna==3.11
+urllib3==2.6.3
