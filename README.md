@@ -1,5 +1,7 @@
 # Hiring Panel
 
+[![CI](https://github.com/gershee/hiring-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/gershee/hiring-panel/actions/workflows/ci.yml)
+
 A small, reproducible LLM eval harness that answers one question: **would this person get past screening for this role, judged from a single public artifact at a time?**
 
 It simulates three screeners (technical recruiter doing a 6-second skim, hiring manager, senior-engineer interviewer) reading one source (resume, personal website, or public LinkedIn view) plus a real job description, and emits a strict JSON verdict. Every (role x persona x source) cell is sampled repeatedly so results come with confidence intervals instead of a single anecdote.
